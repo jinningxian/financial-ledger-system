@@ -1,0 +1,35 @@
+spring:
+  application:
+    name: financial-ledger-system
+
+  datasource:
+    url: jdbc:postgresql://localhost:5432/financial_ledger
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      connection-init-sql: "SET TIME ZONE 'Asia/Singapore'"
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: true
+
+server:
+  port: 8080
+
+external-service:
+  exchange_rate:
+    base-url: https://api.frankfurter.dev/v2/rate
+    connect-timeout: 3000
+    read-timeout: 5000
+
+ledger:
+  reconciliation:
+    timezone: Asia/Singapore
+    closing-window-minutes: 1
+    snapshot-cron: "0 5 0 * * *"

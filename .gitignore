@@ -1,0 +1,37 @@
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# Operating System
+.DS_Store
+Thumbs.db
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Build Outputs
+backend/target/
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+
+# Logs and Temporary Files
+*.log
+logs/
+*.tmp
+*.bak
+/ledger-system-assignment.md
+
+/database/verification/
+
+# Local run configurations
+.run/
+
+# Private keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
