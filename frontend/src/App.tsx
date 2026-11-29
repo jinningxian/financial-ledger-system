@@ -12,11 +12,75 @@ import {
   getTransactions,
   createTransfer,
   reverseTransaction,
+  ApiError,
 } from "./services/ledgerApi";
 
 import "./App.css";
 import LedgerVerification from "./components/LedgerVerification";
 import MonthlyReconciliation from "./components/MonthlyReconciliation";
+
+// ========================================
+// Definitive Transfer Errors
+// ========================================
+
+const definitiveTransferErrors = new Set([
+  "ACCOUNT_NOT_FOUND",
+  "SENDER_ACCOUNT_NOT_FOUND",
+  "RECEIVER_ACCOUNT_NOT_FOUND",
+  "SELF_TRANSFER_NOT_ALLOWED",
+  "INVALID_CURRENCY",
+  "UNSUPPORTED_CURRENCY",
+  "CURRENCY_BALANCE_NOT_FOUND",
+  "INVALID_AMOUNT",
+  "INVALID_AMOUNT_PRECISION",
+  "INSUFFICIENT_FUNDS",
+]);
+
+function isDefinitiveTransferError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.errorCode !== null &&
+    definitiveTransferErrors.has(error.errorCode)
+  );
+}
+
+// ========================================
+// Pending Transfer Storage
+// ========================================
+
+type PendingTransfer = {
+  request: TransferRequest;
+  key: string;
+};
+
+const PENDING_TRANSFER_KEY = "ledger.pendingTransfer";
+
+function loadPendingTransfer(): PendingTransfer | null {
+  const stored = sessionStorage.getItem(PENDING_TRANSFER_KEY);
+
+  if (!stored) {
+    return null;
+  }
+
+  return JSON.parse(stored) as PendingTransfer;
+}
+
+function savePendingTransfer(pending: PendingTransfer): void {
+  sessionStorage.setItem(
+    PENDING_TRANSFER_KEY,
+    JSON.stringify(pending),
+  );
+}
+
+function clearPendingTransfer(): void {
+  sessionStorage.removeItem(PENDING_TRANSFER_KEY);
+}
+
+// ========================================
+// Application
+// ========================================
 
 function App() {
   // ========================================
@@ -26,7 +90,8 @@ function App() {
   const [accountId, setAccountId] = useState("1");
   const [selectedAccountId, setSelectedAccountId] = useState(1);
 
-  const [account, setAccount] = useState<AccountResponse | null>(null);
+  const [account, setAccount] =
+    useState<AccountResponse | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -36,7 +101,8 @@ function App() {
   // Transaction History State
   // ========================================
 
-  const [transactions, setTransactions] = useState<TransactionResponse[]>([]);
+  const [transactions, setTransactions] =
+    useState<TransactionResponse[]>([]);
 
   const [historyLoading, setHistoryLoading] = useState(true);
 
@@ -46,17 +112,42 @@ function App() {
   // Transfer State
   // ========================================
 
-  const [senderAccount, setSenderAccount] = useState("");
-  const [receiverAccount, setReceiverAccount] = useState("");
-  const [amount, setAmount] = useState("");
+  const [restoredTransfer] = useState(loadPendingTransfer);
 
-  const [sourceCurrency, setSourceCurrency] = useState("EUR");
+  const [senderAccount, setSenderAccount] = useState(
+    () =>
+      restoredTransfer
+        ? String(restoredTransfer.request.senderAccountId)
+        : "",
+  );
 
-  const [destinationCurrency, setDestinationCurrency] = useState("GBP");
+  const [receiverAccount, setReceiverAccount] = useState(
+    () =>
+      restoredTransfer
+        ? String(restoredTransfer.request.receiverAccountId)
+        : "",
+  );
+
+  const [amount, setAmount] = useState(
+    () => restoredTransfer?.request.sourceAmount ?? "",
+  );
+
+  const [sourceCurrency, setSourceCurrency] = useState(
+    () => restoredTransfer?.request.sourceCurrencyCode ?? "EUR",
+  );
+
+  const [destinationCurrency, setDestinationCurrency] = useState(
+    () => restoredTransfer?.request.destinationCurrencyCode ?? "GBP",
+  );
 
   const [transferring, setTransferring] = useState(false);
 
-  const [transferError, setTransferError] = useState("");
+  const [transferError, setTransferError] = useState(
+    () =>
+      restoredTransfer
+        ? "A previous transfer is unresolved. Retry the original request."
+        : "",
+  );
 
   const [transferResult, setTransferResult] =
     useState<TransactionResponse | null>(null);
@@ -76,10 +167,9 @@ function App() {
   // Idempotency & Request Locks
   // ========================================
 
-  const pendingTransfer = useRef<{
-    request: TransferRequest;
-    key: string;
-  } | null>(null);
+  const pendingTransfer = useRef<PendingTransfer | null>(
+    restoredTransfer,
+  );
 
   const transferInProgress = useRef(false);
   const reversalInProgress = useRef(false);
@@ -108,7 +198,9 @@ function App() {
           setAccount(null);
 
           setError(
-            err instanceof Error ? err.message : "Failed to load account",
+            err instanceof Error
+              ? err.message
+              : "Failed to load account",
           );
         }
       } finally {
@@ -145,7 +237,9 @@ function App() {
           setTransactions([]);
 
           setHistoryError(
-            err instanceof Error ? err.message : "Failed to load transactions",
+            err instanceof Error
+              ? err.message
+              : "Failed to load transactions",
           );
         }
       } finally {
@@ -180,7 +274,9 @@ function App() {
   // Account Search Handler
   // ========================================
 
-  function handleAccountSearch(event: FormEvent<HTMLFormElement>) {
+  function handleAccountSearch(
+    event: FormEvent<HTMLFormElement>,
+  ) {
     event.preventDefault();
 
     const id = Number(accountId);
@@ -209,11 +305,16 @@ function App() {
   // Transfer Handler
   // ========================================
 
-  async function handleTransfer(event: FormEvent<HTMLFormElement>) {
+  async function handleTransfer(
+    event: FormEvent<HTMLFormElement>,
+  ) {
     event.preventDefault();
 
     // Prevent concurrent financial requests
-    if (transferInProgress.current || reversalInProgress.current) {
+    if (
+      transferInProgress.current ||
+      reversalInProgress.current
+    ) {
       return;
     }
 
@@ -268,12 +369,26 @@ function App() {
       return;
     }
 
+    // Check whether this is a retry
+    const isRetry = pendingTransfer.current !== null;
+
     // Generate idempotency key for a new operation
     if (!pendingTransfer.current) {
-      pendingTransfer.current = {
+      const pending: PendingTransfer = {
         request,
         key: crypto.randomUUID(),
       };
+
+      // Persist request before sending it to the backend
+      try {
+        savePendingTransfer(pending);
+        pendingTransfer.current = pending;
+      } catch {
+        setTransferError(
+          "Unable to save transfer request. Please try again.",
+        );
+        return;
+      }
     }
 
     transferInProgress.current = true;
@@ -287,15 +402,32 @@ function App() {
 
       setTransferResult(result);
 
-      // Backend returned a transaction record
-      pendingTransfer.current = null;
+      // Clear only after confirmed completion
+      if (result.status === "COMPLETED") {
+        clearPendingTransfer();
+        pendingTransfer.current = null;
+      }
     } catch (err) {
       setTransferError(
-        err instanceof Error ? err.message : "Transfer request failed",
+        err instanceof Error
+          ? err.message
+          : "Transfer request failed",
       );
 
-      // Preserve request and idempotency key
-      // for retry after an uncertain outcome
+      // Clear only a new request that was definitively rejected
+      if (!isRetry && isDefinitiveTransferError(err)) {
+        try {
+          clearPendingTransfer();
+          pendingTransfer.current = null;
+        } catch {
+          setTransferError(
+            "Transfer rejected, but the pending request could not be cleared.",
+          );
+        }
+      }
+
+      // Preserve the original request and key
+      // when the transaction outcome remains uncertain
     } finally {
       transferInProgress.current = false;
       setTransferring(false);
@@ -308,7 +440,9 @@ function App() {
   // Reversal Eligibility
   // ========================================
 
-  function canReverse(transaction: TransactionResponse): boolean {
+  function canReverse(
+    transaction: TransactionResponse,
+  ): boolean {
     // Only TRANSFER transactions can be reversed
     if (transaction.transactionType !== "TRANSFER") {
       return false;
@@ -343,11 +477,14 @@ function App() {
     }
 
     // Validate current transaction eligibility
-    const transaction = transactions.find((item) => item.eventId === eventId);
+    const transaction = transactions.find(
+      (item) => item.eventId === eventId,
+    );
 
     if (!transaction || !canReverse(transaction)) {
-      setReversalError("This transaction cannot be reversed.");
-
+      setReversalError(
+        "This transaction cannot be reversed.",
+      );
       return;
     }
 
@@ -375,12 +512,17 @@ function App() {
     setReversing(true);
 
     try {
-      const result = await reverseTransaction(eventId, idempotencyKey);
+      const result = await reverseTransaction(
+        eventId,
+        idempotencyKey,
+      );
 
       setReversalResult(result);
     } catch (err) {
       setReversalError(
-        err instanceof Error ? err.message : "Transaction reversal failed",
+        err instanceof Error
+          ? err.message
+          : "Transaction reversal failed",
       );
     } finally {
       reversalInProgress.current = false;
@@ -413,18 +555,26 @@ function App() {
       <section className="panel">
         <h2>Account Overview</h2>
 
-        <form className="account-search" onSubmit={handleAccountSearch}>
+        <form
+          className="account-search"
+          onSubmit={handleAccountSearch}
+        >
           <input
             type="text"
             inputMode="numeric"
             aria-label="Account ID"
             value={accountId}
-            onChange={(event) => setAccountId(event.target.value)}
+            onChange={(event) =>
+              setAccountId(event.target.value)
+            }
             placeholder="Enter account ID"
             required
           />
 
-          <button type="submit" disabled={transferring || reversing}>
+          <button
+            type="submit"
+            disabled={transferring || reversing}
+          >
             Search Account
           </button>
         </form>
@@ -444,7 +594,10 @@ function App() {
             )}
 
             {account.balances.map((balance) => (
-              <div className="currency-section" key={balance.currencyCode}>
+              <div
+                className="currency-section"
+                key={balance.currencyCode}
+              >
                 <h3>{balance.currencyCode} Balance</h3>
 
                 <div className="balance-grid">
@@ -484,11 +637,14 @@ function App() {
             <div className="form-grid">
               <label>
                 Sender Account ID
+
                 <input
                   type="text"
                   inputMode="numeric"
                   value={senderAccount}
-                  onChange={(event) => setSenderAccount(event.target.value)}
+                  onChange={(event) =>
+                    setSenderAccount(event.target.value)
+                  }
                   placeholder="Enter sender account ID"
                   required
                 />
@@ -496,11 +652,14 @@ function App() {
 
               <label>
                 Receiver Account ID
+
                 <input
                   type="text"
                   inputMode="numeric"
                   value={receiverAccount}
-                  onChange={(event) => setReceiverAccount(event.target.value)}
+                  onChange={(event) =>
+                    setReceiverAccount(event.target.value)
+                  }
                   placeholder="Enter receiver account ID"
                   required
                 />
@@ -508,11 +667,14 @@ function App() {
 
               <label>
                 Source Amount
+
                 <input
                   type="text"
                   inputMode="decimal"
                   value={amount}
-                  onChange={(event) => setAmount(event.target.value)}
+                  onChange={(event) =>
+                    setAmount(event.target.value)
+                  }
                   placeholder="0.00"
                   required
                 />
@@ -520,9 +682,12 @@ function App() {
 
               <label>
                 Source Currency
+
                 <select
                   value={sourceCurrency}
-                  onChange={(event) => setSourceCurrency(event.target.value)}
+                  onChange={(event) =>
+                    setSourceCurrency(event.target.value)
+                  }
                 >
                   {currencies.map((code) => (
                     <option key={code} value={code}>
@@ -534,6 +699,7 @@ function App() {
 
               <label>
                 Destination Currency
+
                 <select
                   value={destinationCurrency}
                   onChange={(event) =>
@@ -549,15 +715,22 @@ function App() {
               </label>
             </div>
 
-            <button type="submit" disabled={transferring || reversing}>
-              {transferring ? "Processing..." : "Submit Transfer"}
+            <button
+              type="submit"
+              disabled={transferring || reversing}
+            >
+              {transferring
+                ? "Processing..."
+                : "Submit Transfer"}
             </button>
           </fieldset>
         </form>
 
         {/* Transfer Error */}
 
-        {transferError && <p className="error-message">{transferError}</p>}
+        {transferError && (
+          <p className="error-message">{transferError}</p>
+        )}
 
         {/* Transfer Result */}
 
@@ -566,7 +739,8 @@ function App() {
             <h3>Transaction Result</h3>
 
             <p>
-              <strong>Event ID:</strong> {transferResult.eventId}
+              <strong>Event ID:</strong>{" "}
+              {transferResult.eventId}
             </p>
 
             <p>
@@ -576,13 +750,17 @@ function App() {
 
             <p>
               <strong>Status:</strong>{" "}
-              <span className={`status ${transferResult.status.toLowerCase()}`}>
+
+              <span
+                className={`status ${transferResult.status.toLowerCase()}`}
+              >
                 {transferResult.status}
               </span>
             </p>
 
             <p>
-              <strong>Sender Account:</strong> {transferResult.senderAccountId}
+              <strong>Sender Account:</strong>{" "}
+              {transferResult.senderAccountId}
             </p>
 
             <p>
@@ -591,7 +769,8 @@ function App() {
             </p>
 
             <p>
-              <strong>Source Amount:</strong> {transferResult.sourceAmount}{" "}
+              <strong>Source Amount:</strong>{" "}
+              {transferResult.sourceAmount}{" "}
               {transferResult.sourceCurrencyCode}
             </p>
 
@@ -607,11 +786,13 @@ function App() {
             </p>
 
             <p>
-              <strong>Retry Count:</strong> {transferResult.retryCount}
+              <strong>Retry Count:</strong>{" "}
+              {transferResult.retryCount}
             </p>
 
             <p>
-              <strong>Created At:</strong> {transferResult.createdAt}
+              <strong>Created At:</strong>{" "}
+              {transferResult.createdAt}
             </p>
 
             {transferResult.errorCode && (
@@ -635,7 +816,9 @@ function App() {
         <button
           type="button"
           onClick={refreshData}
-          disabled={historyLoading || transferring || reversing}
+          disabled={
+            historyLoading || transferring || reversing
+          }
         >
           Refresh
         </button>
@@ -646,11 +829,15 @@ function App() {
 
         {/* History Error */}
 
-        {historyError && <p className="error-message">{historyError}</p>}
+        {historyError && (
+          <p className="error-message">{historyError}</p>
+        )}
 
         {/* Reversal Error */}
 
-        {reversalError && <p className="error-message">{reversalError}</p>}
+        {reversalError && (
+          <p className="error-message">{reversalError}</p>
+        )}
 
         {/* Reversal Result */}
 
@@ -659,7 +846,8 @@ function App() {
             <h3>Reversal Result</h3>
 
             <p>
-              <strong>Event ID:</strong> {reversalResult.eventId}
+              <strong>Event ID:</strong>{" "}
+              {reversalResult.eventId}
             </p>
 
             <p>
@@ -669,13 +857,17 @@ function App() {
 
             <p>
               <strong>Status:</strong>{" "}
-              <span className={`status ${reversalResult.status.toLowerCase()}`}>
+
+              <span
+                className={`status ${reversalResult.status.toLowerCase()}`}
+              >
                 {reversalResult.status}
               </span>
             </p>
 
             <p>
-              <strong>Sender Account:</strong> {reversalResult.senderAccountId}
+              <strong>Sender Account:</strong>{" "}
+              {reversalResult.senderAccountId}
             </p>
 
             <p>
@@ -684,7 +876,8 @@ function App() {
             </p>
 
             <p>
-              <strong>Source Amount:</strong> {reversalResult.sourceAmount}{" "}
+              <strong>Source Amount:</strong>{" "}
+              {reversalResult.sourceAmount}{" "}
               {reversalResult.sourceCurrencyCode}
             </p>
 
@@ -709,97 +902,121 @@ function App() {
 
         {/* Empty Transaction History */}
 
-        {!historyLoading && !historyError && transactions.length === 0 && (
-          <p>No transactions found.</p>
-        )}
+        {!historyLoading &&
+          !historyError &&
+          transactions.length === 0 && (
+            <p>No transactions found.</p>
+          )}
 
         {/* Transaction Table */}
 
-        {!historyLoading && !historyError && transactions.length > 0 && (
-          <div className="table-container">
-            <table className="transaction-table">
-              <thead>
-                <tr>
-                  <th>Event ID</th>
-                  <th>Original Event ID</th>
-                  <th>Type</th>
-                  <th>Sender</th>
-                  <th>Receiver</th>
-                  <th>Source Amount</th>
-                  <th>Exchange Rate</th>
-                  <th>Destination Amount</th>
-                  <th>Status</th>
-                  <th>Error Code</th>
-                  <th>Created At</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-
-              <tbody>
-                {transactions.map((transaction) => (
-                  <tr key={transaction.eventId}>
-                    <td title={transaction.eventId}>
-                      {transaction.eventId.slice(0, 8)}...
-                    </td>
-
-                    <td title={transaction.originalEventId ?? ""}>
-                      {transaction.originalEventId
-                        ? `${transaction.originalEventId.slice(0, 8)}...`
-                        : "--"}
-                    </td>
-
-                    <td>{transaction.transactionType}</td>
-
-                    <td>{transaction.senderAccountId}</td>
-
-                    <td>{transaction.receiverAccountId}</td>
-
-                    <td>
-                      {transaction.sourceAmount}{" "}
-                      {transaction.sourceCurrencyCode}
-                    </td>
-
-                    <td>{transaction.exchangeRate ?? "--"}</td>
-
-                    <td>
-                      {transaction.destinationAmount ?? "--"}{" "}
-                      {transaction.destinationCurrencyCode}
-                    </td>
-
-                    <td>
-                      <span
-                        className={`status ${transaction.status.toLowerCase()}`}
-                      >
-                        {transaction.status}
-                      </span>
-                    </td>
-
-                    <td>{transaction.errorCode ?? "--"}</td>
-
-                    <td>
-                      {transaction.createdAt.replace("T", " ").slice(0, 19)}
-                    </td>
-
-                    <td>
-                      {canReverse(transaction) ? (
-                        <button
-                          type="button"
-                          className="reverse-button"
-                          disabled={reversing || transferring || historyLoading}
-                          onClick={() => handleReversal(transaction.eventId)}
-                        >
-                          {reversing ? "Processing..." : "Reverse"}
-                        </button>
-                      ) : (
-                        <span>--</span>
-                      )}
-                    </td>
+        {!historyLoading &&
+          !historyError &&
+          transactions.length > 0 && (
+            <div className="table-container">
+              <table className="transaction-table">
+                <thead>
+                  <tr>
+                    <th>Event ID</th>
+                    <th>Original Event ID</th>
+                    <th>Type</th>
+                    <th>Sender</th>
+                    <th>Receiver</th>
+                    <th>Source Amount</th>
+                    <th>Exchange Rate</th>
+                    <th>Destination Amount</th>
+                    <th>Status</th>
+                    <th>Error Code</th>
+                    <th>Created At</th>
+                    <th>Action</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+                </thead>
+
+                <tbody>
+                  {transactions.map((transaction) => (
+                    <tr key={transaction.eventId}>
+                      <td title={transaction.eventId}>
+                        {transaction.eventId.slice(0, 8)}...
+                      </td>
+
+                      <td
+                        title={
+                          transaction.originalEventId ?? ""
+                        }
+                      >
+                        {transaction.originalEventId
+                          ? `${transaction.originalEventId.slice(0, 8)}...`
+                          : "--"}
+                      </td>
+
+                      <td>{transaction.transactionType}</td>
+
+                      <td>{transaction.senderAccountId}</td>
+
+                      <td>{transaction.receiverAccountId}</td>
+
+                      <td>
+                        {transaction.sourceAmount}{" "}
+                        {transaction.sourceCurrencyCode}
+                      </td>
+
+                      <td>
+                        {transaction.exchangeRate ?? "--"}
+                      </td>
+
+                      <td>
+                        {transaction.destinationAmount ?? "--"}{" "}
+                        {transaction.destinationCurrencyCode}
+                      </td>
+
+                      <td>
+                        <span
+                          className={`status ${transaction.status.toLowerCase()}`}
+                        >
+                          {transaction.status}
+                        </span>
+                      </td>
+
+                      <td>
+                        {transaction.errorCode ?? "--"}
+                      </td>
+
+                      <td>
+                        {transaction.createdAt
+                          .replace("T", " ")
+                          .slice(0, 19)}
+                      </td>
+
+                      <td>
+                        {canReverse(transaction) ? (
+                          <button
+                            type="button"
+                            className="reverse-button"
+                            disabled={
+                              reversing ||
+                              transferring ||
+                              historyLoading
+                            }
+                            onClick={() =>
+                              handleReversal(
+                                transaction.eventId,
+                              )
+                            }
+                          >
+                            {reversing
+                              ? "Processing..."
+                              : "Reverse"}
+                          </button>
+                        ) : (
+                          <span>--</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
       </section>
 
       <LedgerVerification />

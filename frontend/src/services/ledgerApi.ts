@@ -7,7 +7,80 @@ import type {
   MonthlyReconciliationResponse,
 } from "../types/ledger";
 
+import { parse } from "lossless-json";
+
 const BASE_URL = "/api";
+
+const decimalFields = new Set([
+  "openingBalance",
+  "ledgerBalance",
+  "availableBalance",
+  "heldBalance",
+  "sourceAmount",
+  "destinationAmount",
+  "exchangeRate",
+  "totalIncoming",
+  "totalOutgoing",
+  "totalHeld",
+  "expectedLedgerBalance",
+  "expectedAvailableBalance",
+  "ledgerDiscrepancy",
+  "availableDiscrepancy",
+  "monthlyOpeningBalance",
+  "monthlyIncoming",
+  "monthlyOutgoing",
+  "expectedClosingBalance",
+  "actualClosingBalance",
+  "discrepancy",
+]);
+
+async function parseResponse<T>(
+    response: Response,
+  ): Promise<T> {
+    const text = await response.text();
+
+    return parse(text, (key, value) => {
+      if (
+        typeof value === "object" &&
+        value !== null &&
+        "isLosslessNumber" in value &&
+        value.isLosslessNumber === true
+      ) {
+        const raw = String(value);
+
+        if (decimalFields.has(key)) {
+          return raw;
+        }
+
+        const number = Number(raw);
+
+        if (!Number.isSafeInteger(number)) {
+          throw new Error(`Unsafe numeric value: ${key}`);
+        }
+
+        return number;
+      }
+
+      return value;
+    }) as T;
+  }
+
+export class ApiError extends Error {
+  public readonly status: number;
+  public readonly errorCode: string | null;
+
+  constructor(
+    message: string,
+    status: number,
+    errorCode: string | null = null,
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.errorCode = errorCode;
+  }
+}
+
 
 // =========================
 // Get Account
@@ -20,7 +93,7 @@ export async function getAccount(accountId: number): Promise<AccountResponse> {
     throw new Error(`Failed to fetch account: ${response.status}`);
   }
 
-  return response.json();
+  return parseResponse<AccountResponse>(response);
 }
 
 // =========================
@@ -38,7 +111,7 @@ export async function getTransactions(
     throw new Error(`Failed to fetch transactions: ${response.status}`);
   }
 
-  return response.json();
+  return parseResponse<TransactionResponse[]>(response);
 }
 
 // =========================
@@ -61,14 +134,18 @@ export async function createTransfer(
   });
 
   if (!response.ok) {
-    const error: ErrorResponse | null = await response.json().catch(() => null);
+    const error: ErrorResponse | null = await response
+      .json()
+      .catch(() => null);
 
-    throw new Error(
+    throw new ApiError(
       error?.message ?? `Transfer request failed: ${response.status}`,
+      response.status,
+      error?.errorCode ?? null,
     );
   }
 
-  return response.json();
+  return parseResponse<TransactionResponse>(response);
 }
 
 export async function reverseTransaction(
@@ -89,7 +166,7 @@ export async function reverseTransaction(
     throw new Error(error?.message ?? `Reversal failed: ${response.status}`);
   }
 
-  return response.json();
+  return parseResponse<TransactionResponse>(response);
 }
 
 export async function verifyLedger(): Promise<LedgerVerificationResponse[]> {
@@ -103,7 +180,7 @@ export async function verifyLedger(): Promise<LedgerVerificationResponse[]> {
     );
   }
 
-  return response.json();
+  return parseResponse<LedgerVerificationResponse[]>(response);
 }
 
 export async function reconcileMonthly(
@@ -122,5 +199,5 @@ export async function reconcileMonthly(
     );
   }
 
-  return response.json();
+  return parseResponse<MonthlyReconciliationResponse[]>(response);
 }
