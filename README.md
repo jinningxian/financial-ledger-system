@@ -5,9 +5,10 @@ Java 21, Spring Boot 4.2 and PostgreSQL, and includes a small React dashboard fo
 
 | Document | Contents |
 |---|---|
-| **README.md** (this file) | What is done and how each requirement is met |
-| [docs/API_TESTING](docs/API_TESTING.md) | API endpoints, test requests, expected results and test outcomes |
-| [docs/DATABASE](docs/DATABASE.md) | SQL scripts, schema design (every column) and SQL queries for checking data |
+| **README.md** (this file) | What is done and how requirements are met |
+| [Frontend](docs/FRONTEND.md) | Dashboard features, error handling, transfer recovery and monetary precision |
+| [API_TESTING](docs/API_TESTING.md) | API endpoints, test requests, expected results and test outcomes |
+| [DATABASE](docs/DATABASE.md) | SQL scripts, schema design (every column) and SQL queries for checking data |
 | [Transaction Lifecycle](docs/TRANSACTION_LIFECYCLE.md) | Function calls, transaction boundaries, balance movements, rollback, idempotency and reversal handling |
 
 ## 1. What Is Done
